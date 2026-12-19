@@ -1,0 +1,8 @@
+.env
+.venv/
+.venv_old_2026/
+__pycache__/
+smart_ai.db
+build/
+dist/
+*.spec
