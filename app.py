@@ -1,17 +1,17 @@
 
 import os
-import sqlite3
-import tempfile
 import hashlib
+import json
 from io import BytesIO
 
 import streamlit as st
+import streamlit.components.v1 as components
+
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
 from pypdf import PdfReader
 from PIL import Image
-import pyttsx3
 
 
 # ==========================================
@@ -26,145 +26,32 @@ st.set_page_config(
 
 load_dotenv()
 
-API_KEY = os.getenv("GEMINI_API_KEY")
+try:
+    API_KEY = st.secrets["GEMINI_API_KEY"]
+except Exception:
+    API_KEY = os.getenv("GEMINI_API_KEY")
+
 MODEL = "gemini-3.5-flash-lite"
-DB_NAME = "smart_ai.db"
 
 st.title("🤖 SMART AI")
 st.caption("Your Personal AI Assistant ⚡")
 
 if not API_KEY:
-    st.error("Gemini API key not found. Check your .env file.")
+    st.error(
+        "Gemini API key not found. "
+        "Please configure your .env file or Streamlit Secrets."
+    )
     st.stop()
 
 client = genai.Client(api_key=API_KEY)
 
 
 # ==========================================
-# 2. DATABASE
+# 2. SESSION STATE
 # ==========================================
 
-def get_connection():
-    return sqlite3.connect(DB_NAME)
-
-
-def setup_database():
-    conn = get_connection()
-    cursor = conn.cursor()
-
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS chat_sessions (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            title TEXT,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-    """)
-
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS messages (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            chat_id INTEGER,
-            role TEXT,
-            content TEXT,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-    """)
-
-    conn.commit()
-    conn.close()
-
-
-def create_chat():
-    conn = get_connection()
-    cursor = conn.cursor()
-
-    cursor.execute(
-        "INSERT INTO chat_sessions (title) VALUES (?)",
-        ("New Chat",)
-    )
-
-    chat_id = cursor.lastrowid
-
-    conn.commit()
-    conn.close()
-
-    return chat_id
-
-
-def get_chats():
-    conn = get_connection()
-    cursor = conn.cursor()
-
-    cursor.execute("""
-        SELECT id, title
-        FROM chat_sessions
-        ORDER BY id DESC
-    """)
-
-    chats = cursor.fetchall()
-    conn.close()
-
-    return chats
-
-
-def get_messages(chat_id):
-    conn = get_connection()
-    cursor = conn.cursor()
-
-    cursor.execute("""
-        SELECT role, content
-        FROM messages
-        WHERE chat_id = ?
-        ORDER BY id
-    """, (chat_id,))
-
-    messages = cursor.fetchall()
-    conn.close()
-
-    return messages
-
-
-def save_message(chat_id, role, content):
-    conn = get_connection()
-    cursor = conn.cursor()
-
-    cursor.execute("""
-        INSERT INTO messages (chat_id, role, content)
-        VALUES (?, ?, ?)
-    """, (chat_id, role, content))
-
-    conn.commit()
-    conn.close()
-
-
-def update_chat_title(chat_id, title):
-    conn = get_connection()
-    cursor = conn.cursor()
-
-    cursor.execute("""
-        UPDATE chat_sessions
-        SET title = ?
-        WHERE id = ?
-    """, (title[:40], chat_id))
-
-    conn.commit()
-    conn.close()
-
-
-setup_database()
-
-
-# ==========================================
-# 3. SESSION STATE
-# ==========================================
-
-if "current_chat_id" not in st.session_state:
-    chats = get_chats()
-
-    if chats:
-        st.session_state.current_chat_id = chats[0][0]
-    else:
-        st.session_state.current_chat_id = create_chat()
+if "messages" not in st.session_state:
+    st.session_state.messages = []
 
 if "voice_enabled" not in st.session_state:
     st.session_state.voice_enabled = False
@@ -174,39 +61,70 @@ if "last_voice_id" not in st.session_state:
 
 
 # ==========================================
-# 4. VOICE OUTPUT FUNCTION
+# 3. BROWSER VOICE ASSISTANT
 # ==========================================
 
 def speak_text(text):
 
-    audio_path = None
+    safe_text = json.dumps(text).replace("<", "\\u003c")
 
-    try:
-        with tempfile.NamedTemporaryFile(
-            suffix=".wav",
-            delete=False
-        ) as audio_file:
-            audio_path = audio_file.name
+    html_code = f"""
+    <div style="font-family:Arial,sans-serif;">
+        <button
+            onclick="speakAnswer()"
+            style="
+                background:#2563eb;
+                color:white;
+                border:0;
+                padding:10px 18px;
+                border-radius:10px;
+                cursor:pointer;
+                font-size:15px;
+            ">
+            🔊 Listen to Answer
+        </button>
 
-        engine = pyttsx3.init()
-        engine.setProperty("rate", 175)
+        <button
+            onclick="speechSynthesis.cancel()"
+            style="
+                background:#64748b;
+                color:white;
+                border:0;
+                padding:10px 18px;
+                border-radius:10px;
+                cursor:pointer;
+                font-size:15px;
+                margin-left:8px;
+            ">
+            ⏹ Stop
+        </button>
+    </div>
 
-        engine.save_to_file(text, audio_path)
-        engine.runAndWait()
-        engine.stop()
+    <script>
+        const answerText = {safe_text};
 
-        with open(audio_path, "rb") as file:
-            audio_data = file.read()
+        function speakAnswer() {{
+            if (!("speechSynthesis" in window)) {{
+                alert("Speech is not supported by this browser.");
+                return;
+            }}
 
-        return audio_data
+            speechSynthesis.cancel();
 
-    finally:
-        if audio_path and os.path.exists(audio_path):
-            os.remove(audio_path)
+            const message = new SpeechSynthesisUtterance(answerText);
+            message.lang = "en-IN";
+            message.rate = 1;
+
+            speechSynthesis.speak(message);
+        }}
+    </script>
+    """
+
+    components.html(html_code, height=65)
 
 
 # ==========================================
-# 5. SIDEBAR
+# 4. SIDEBAR
 # ==========================================
 
 with st.sidebar:
@@ -214,41 +132,30 @@ with st.sidebar:
     st.title("🤖 SMART AI")
 
     if st.button("＋ New Chat", use_container_width=True):
-        st.session_state.current_chat_id = create_chat()
+
+        st.session_state.messages = []
+        st.session_state.last_voice_id = None
+
         st.rerun()
 
     st.divider()
 
     st.subheader("Chat History")
 
-    chats = get_chats()
+    if st.session_state.messages:
 
-    if chats:
+        for index, message in enumerate(
+            st.session_state.messages
+        ):
 
-        chat_titles = {
-            chat_id: title
-            for chat_id, title in chats
-        }
+            if message["role"] == "user":
 
-        chat_ids = list(chat_titles.keys())
+                st.caption(
+                    f"💬 {message['content'][:35]}"
+                )
 
-        current_index = (
-            chat_ids.index(st.session_state.current_chat_id)
-            if st.session_state.current_chat_id in chat_ids
-            else 0
-        )
-
-        selected_chat = st.selectbox(
-            "Previous conversations",
-            options=chat_ids,
-            format_func=lambda x: chat_titles[x],
-            index=current_index,
-            label_visibility="collapsed"
-        )
-
-        if selected_chat != st.session_state.current_chat_id:
-            st.session_state.current_chat_id = selected_chat
-            st.rerun()
+    else:
+        st.caption("Your conversations will appear here.")
 
     st.divider()
 
@@ -261,34 +168,31 @@ with st.sidebar:
 
 
 # ==========================================
-# 6. DISPLAY CHAT HISTORY
+# 5. DISPLAY OLD MESSAGES
 # ==========================================
 
-chat_id = st.session_state.current_chat_id
+for message in st.session_state.messages:
 
-old_messages = get_messages(chat_id)
+    with st.chat_message(message["role"]):
 
-for role, content in old_messages:
-
-    with st.chat_message(role):
-        st.markdown(content)
+        st.markdown(message["content"])
 
 
 # ==========================================
-# 7. VOICE DICTATION
+# 6. VOICE DICTATION
 # ==========================================
 
-st.audio_input(
-    "🎤 Record your question",
+st.write("🎤 **Speak your question**")
+
+voice_recording = st.audio_input(
+    "Record your question",
     sample_rate=16000,
     key="voice_input"
 )
 
-voice_recording = st.session_state.get("voice_input")
-
 
 # ==========================================
-# 8. CHAT INPUT WITH FILE ATTACHMENTS
+# 7. CHAT INPUT AND FILE ATTACHMENTS
 # ==========================================
 
 user_input = st.chat_input(
@@ -299,7 +203,7 @@ user_input = st.chat_input(
 
 
 # ==========================================
-# 9. GET QUESTION FROM TYPING OR VOICE
+# 8. GET USER QUESTION
 # ==========================================
 
 prompt = ""
@@ -307,20 +211,23 @@ uploaded_files = []
 
 if user_input:
 
-    prompt = user_input.text.strip()
+    prompt = (user_input.text or "").strip()
     uploaded_files = user_input.files
 
 elif voice_recording is not None:
 
     audio_bytes = voice_recording.getvalue()
 
-    audio_id = hashlib.sha256(audio_bytes).hexdigest()
+    audio_id = hashlib.sha256(
+        audio_bytes
+    ).hexdigest()
 
     if audio_id != st.session_state.last_voice_id:
 
         st.session_state.last_voice_id = audio_id
 
         try:
+
             with st.spinner("🎤 SMART AI is listening..."):
 
                 transcription = client.models.generate_content(
@@ -328,26 +235,37 @@ elif voice_recording is not None:
                     contents=[
                         "Transcribe the spoken words accurately. "
                         "Return only the words spoken.",
+
                         types.Part.from_bytes(
                             data=audio_bytes,
-                            mime_type=voice_recording.type or "audio/wav"
+                            mime_type=(
+                                voice_recording.type or "audio/wav"
+                            )
                         )
                     ]
                 )
 
-            prompt = (transcription.text or "").strip()
+            prompt = (
+                transcription.text or ""
+            ).strip()
 
             if prompt:
                 st.success("You said: " + prompt)
-            else:
-                st.warning("I could not understand the recording.")
 
-        except Exception as e:
-            st.error(f"Voice recognition error: {e}")
+            else:
+                st.warning(
+                    "I could not understand your recording."
+                )
+
+        except Exception as error:
+
+            st.error(
+                f"Voice recognition error: {error}"
+            )
 
 
 # ==========================================
-# 10. PROCESS QUESTION
+# 9. PROCESS USER QUESTION
 # ==========================================
 
 if prompt or uploaded_files:
@@ -355,10 +273,11 @@ if prompt or uploaded_files:
     if not prompt:
         prompt = "Please explain the uploaded file."
 
-    # Save user message
-    previous_messages = get_messages(chat_id)
-
-    save_message(chat_id, "user", prompt)
+    # Save user message in this browser session
+    st.session_state.messages.append({
+        "role": "user",
+        "content": prompt
+    })
 
     with st.chat_message("user"):
 
@@ -367,35 +286,45 @@ if prompt or uploaded_files:
         for file in uploaded_files:
             st.caption("📎 " + file.name)
 
-    # Update chat title for the first question
-    if len(previous_messages) == 0:
-        update_chat_title(chat_id, prompt)
+    # Prepare previous conversation
+    history = []
 
-    # Prepare conversation history
-    history = "\n".join(
-        f"{role}: {content}"
-        for role, content in previous_messages
-    )
+    for message in st.session_state.messages[:-1]:
 
+        history.append(
+            f"{message['role']}: {message['content']}"
+        )
+
+    history_text = "\n".join(history)
+
+    # Prepare Gemini instructions
     contents = [
         f"""
-        You are SMART AI, a helpful personal AI assistant.
+You are SMART AI, a helpful personal AI assistant.
 
-        Answer in simple English.
-        Explain difficult topics step by step.
-        Give examples when useful.
-        Use uploaded files when relevant.
+Your instructions:
 
-        PREVIOUS CONVERSATION:
-        {history}
+1. Answer in simple English.
+2. Explain difficult topics step by step.
+3. Give examples whenever useful.
+4. Be friendly and professional.
+5. Answer questions about uploaded PDFs and images.
+6. If the user asks for code, provide correct and understandable code.
+7. Do not claim to have information that you do not have.
 
-        CURRENT QUESTION:
-        {prompt}
-        """
+PREVIOUS CONVERSATION:
+
+{history_text}
+
+CURRENT QUESTION:
+
+{prompt}
+"""
     ]
 
+
     # ======================================
-    # 11. READ PDF AND IMAGES
+    # 10. READ UPLOADED FILES
     # ======================================
 
     try:
@@ -416,15 +345,22 @@ if prompt or uploaded_files:
                 )
 
                 if pdf_text.strip():
+
                     contents.append(
-                        f"PDF DOCUMENT: {file.name}\n"
-                        f"DOCUMENT CONTENT:\n"
-                        f"{pdf_text[:12000]}"
+                        f"""
+PDF DOCUMENT: {file.name}
+
+DOCUMENT CONTENT:
+
+{pdf_text[:12000]}
+"""
                     )
+
                 else:
+
                     st.warning(
                         f"No selectable text found in {file.name}. "
-                        "Scanned PDFs may need OCR."
+                        "Scanned PDFs may require OCR."
                     )
 
             elif file_name.endswith(
@@ -433,12 +369,13 @@ if prompt or uploaded_files:
 
                 picture = Image.open(
                     BytesIO(file.getvalue())
-                )
+                ).convert("RGB")
 
                 contents.append(picture)
 
+
         # ==================================
-        # 12. GEMINI STREAMING RESPONSE
+        # 11. GEMINI RESPONSE
         # ==================================
 
         with st.chat_message("assistant"):
@@ -452,7 +389,7 @@ if prompt or uploaded_files:
                         thinking_config=types.ThinkingConfig(
                             thinking_level="MINIMAL"
                         ),
-                        max_output_tokens=512
+                        max_output_tokens=1024
                     )
                 )
 
@@ -463,38 +400,34 @@ if prompt or uploaded_files:
                         if chunk.text:
                             yield chunk.text
 
-                answer = st.write_stream(generate_text())
+                answer = st.write_stream(
+                    generate_text()
+                )
 
-            # Save AI response
-            save_message(
-                chat_id,
-                "assistant",
-                answer
-            )
+            if not answer:
+                answer = "Sorry, I could not generate a response."
+
+            # Save assistant response in this session
+            st.session_state.messages.append({
+                "role": "assistant",
+                "content": answer
+            })
 
             # ==================================
-            # 13. VOICE ASSISTANT
+            # 12. VOICE OUTPUT
             # ==================================
 
             if st.session_state.voice_enabled:
 
-                try:
+                speak_text(answer)
 
-                    with st.spinner("🔊 Preparing voice..."):
+    except Exception as error:
 
-                        speech = speak_text(answer)
+        st.error(
+            f"SMART AI error: {error}"
+        )
 
-                    st.audio(
-                        speech,
-                        format="audio/wav"
-                    )
-
-                except Exception as e:
-
-                    st.warning(
-                        f"Voice output error: {e}"
-                    )
-
-    except Exception as e:
-
-        st.error(f"SMART AI error: {e}")
+        st.info(
+            "Please check your internet connection, "
+            "Gemini API key and uploaded file."
+        )
